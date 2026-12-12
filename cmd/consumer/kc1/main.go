@@ -1,9 +1,6 @@
 // A simple consumer
 package main
 
-// consumer_example implements a consumer using the non-channel Poll() API
-// to retrieve messages and events.
-
 import (
 	"flag"
 	"fmt"
@@ -19,9 +16,15 @@ const _version = "v0.1.0"
 
 func main() {
 	_broker := flag.String("b", "", "Identify a specific broker / bootstrap server")
-	_config := flag.String("p", "", "Location of Kafka producer properties file")
+	_config := flag.String("p", "", "Identify the location of the Kafka consumer properties file")
 	_topic := flag.String("t", "", "Identify the Kafka topic")
+	_group_id := flag.String("g", "", "Identify an optional consumer group.id")
+	_verbose := flag.Bool("verbose", false, "Write message key and value to console")
 	_version := flag.Bool("version", false, "Display version and exit")
+	_show_commits := flag.Bool("show-commits", false, "Display commits")
+	_show_unhandled := flag.Bool("show-unhandled", false, "Display unhandled events")
+	_show_assignment := flag.Bool("show-assignment", false, "Display partition assignment")
+	_limit := flag.Int("limit", 10, "Stop at particular message limit")
 	flag.Parse()
 
 	Version(*_version)
@@ -30,10 +33,19 @@ func main() {
 	if *_broker != "" {
 		config["bootstrap.servers"] = *_broker
 	}
+
+	if *_group_id != "" {
+		config["group.id"] = *_broker
+	}
+
+	if *_show_assignment {
+		config["go.application.rebalance.enable expects type bool"] = true
+	}
+
 	c, err := kafka.NewConsumer(&config)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", err)
-		os.Exit(ExitNewConsumerFail)
+		os.Exit(ExitErrNewConsumerFail)
 	}
 	defer c.Close()
 
@@ -46,13 +58,15 @@ func main() {
 	err = c.SubscribeTopics(topics, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "topic subscribe: %s\n", err)
-		os.Exit(ExitTopicSubscribeFail)
+		os.Exit(ExitErrTopicSubscribeFail)
 	}
+
+	messageCount := 0
 
 	for {
 		select {
 		case <-done:
-			fmt.Fprintf(os.Stderr, "signal: exiting poll loop\n")
+			fmt.Fprintf(os.Stderr, "done: exiting poll loop\n")
 			return
 		default:
 			ev := c.Poll(100)
@@ -62,16 +76,25 @@ func main() {
 
 			switch e := ev.(type) {
 			case *kafka.Message:
-				// Do something with the record
-				fmt.Fprintf(os.Stderr, "%% **\n  p=%v o=%v\n  %v\n  %s|%s\n",
-					e.TopicPartition.Partition, e.TopicPartition.Offset, e.TopicPartition, string(e.Key), string(e.Value))
-				if e.Headers != nil {
-					fmt.Printf("%% header: %v\n", e.Headers)
+				if !*_verbose {
+					fmt.Fprintf(os.Stderr, "%% %v partition=%d offset=%d\n",
+						e.TopicPartition, e.TopicPartition.Partition, e.TopicPartition.Offset)
+
+				} else {
+					fmt.Fprintf(os.Stderr, "%% %v partition=%d offset=%d\n  k=%s v=%s\n",
+						e.TopicPartition, e.TopicPartition.Partition, e.TopicPartition.Offset, string(e.Key), string(e.Value))
+					if e.Headers != nil {
+						fmt.Printf("%% header: %v\n", e.Headers)
+					}
+
 				}
 
-				_, err := c.StoreMessage(e)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "%% error: storage message: %s:\n", e.TopicPartition)
+				if *_limit > 0 {
+					messageCount++
+					if messageCount == *_limit {
+						fmt.Fprintf(os.Stderr, "%% message count = %d\n", messageCount)
+						close(done)
+					}
 				}
 			case kafka.Error:
 				fmt.Fprintf(os.Stderr, "%% error: %v: %v\n", e.Code(), e)
@@ -79,20 +102,32 @@ func main() {
 					fmt.Fprintf(os.Stderr, "%% exiting\n")
 					return
 				}
+			case kafka.AssignedPartitions:
+				err := c.Assign(e.Partitions)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "%% error: %s\n", err)
+					os.Exit(ExitErrPartitionAssign)
+				} else {
+					partitions, err := c.Assignment()
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "error: partitions not assigned: %s\n", err)
+						os.Exit(ExitErrPartitionAssignment)
+					}
 
+					for _, tp := range partitions {
+						fmt.Printf("Topic: %s, Partition: %d, Offset: %v\n", *tp.Topic, tp.Partition, tp.Offset)
+					}
+				}
 			case kafka.PartitionEOF:
 				fmt.Println("partition EOF")
 			case kafka.OffsetsCommitted:
-				fmt.Printf("offset commit: %v\n", e)
-			case nil:
-				fmt.Println("% nil")
+				if *_show_commits {
+					fmt.Printf("offset commit: %v\n", e)
+				}
 			default:
-				/*if e == kafka.OffsetsCommitted {
-					fmt.Printf("OffsetsCommitted: %v\n", e)
-					continue
-				}*/
-
-				fmt.Printf("unhandled: %T => %v\n", e, e)
+				if *_show_unhandled {
+					fmt.Printf("unhandled: %T => %v\n", e, e)
+				}
 			}
 		}
 	}

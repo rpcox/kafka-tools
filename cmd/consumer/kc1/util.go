@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"crypto/rand"
 	"fmt"
-	"log"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -16,9 +15,16 @@ import (
 var (
 	_commit string
 	_branch string
+)
 
-	ExitNewConsumerFail    = 2
-	ExitTopicSubscribeFail = 3
+const (
+	ExitSuccess = iota
+	ExitErrFileOpen
+	ExitErrScanner
+	ExitErrPartitionAssign
+	ExitErrPartitionAssignment
+	ExitErrNewConsumerFail
+	ExitErrTopicSubscribeFail
 )
 
 func Version(b bool) {
@@ -45,7 +51,8 @@ func ReadConfig(configFile string) kafka.ConfigMap {
 
 	file, err := os.Open(configFile)
 	if err != nil {
-		log.Fatalf("config open: %s", err)
+		fmt.Fprintf(os.Stderr, "config open: %s\n", err)
+		os.Exit(ExitErrFileOpen)
 	}
 	defer file.Close()
 
@@ -61,7 +68,8 @@ func ReadConfig(configFile string) kafka.ConfigMap {
 	}
 
 	if err := scanner.Err(); err != nil {
-		log.Fatal("config read: %s", err)
+		fmt.Fprintf(os.Stderr, "config read: %s\n", err)
+		os.Exit(ExitErrScanner)
 	}
 
 	return m
@@ -77,7 +85,7 @@ func SigHandler(sig chan os.Signal, done chan interface{}) {
 
 	}
 
-	log.Println("signal: exiting")
+	fmt.Fprintf(os.Stderr, "signal: exiting...\n")
 }
 
 func RandString(length int) (string, error) {
