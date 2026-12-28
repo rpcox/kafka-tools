@@ -14,12 +14,11 @@ import (
 )
 
 const _tool = "consumer"
-const _version = "v0.1.0"
+const _version = "v0.2.0"
 
 type ConsumerOpts struct {
 	limit          int
 	showCommits    bool
-	showUnhandled  bool
 	showAssignment bool
 	showHeader     bool
 	topic          string
@@ -43,7 +42,6 @@ func main() {
 	_version := flag.Bool("version", false, "Display version and exit")
 	flag.IntVar(&copts.limit, "limit", 10, "Stop at particular message limit")
 	flag.BoolVar(&copts.showCommits, "show-commits", false, "Display commits")
-	flag.BoolVar(&copts.showUnhandled, "show-unhandled", false, "Display unhandled events")
 	flag.BoolVar(&copts.showAssignment, "show-assignment", false, "Display partition assignment")
 	flag.BoolVar(&copts.showHeader, "show-header", false, "Display message headers if present")
 	flag.StringVar(&copts.topic, "topic", "", "Identify the Kafka topic")
@@ -115,7 +113,7 @@ func Consumer(worker int, config *kafka.ConfigMap, copts ConsumerOpts, done chan
 					fmt.Fprintf(os.Stderr, "worker[%d]: %v partition=%d offset=%d\n  k=%s v=%s\n",
 						worker, e.TopicPartition, e.TopicPartition.Partition, e.TopicPartition.Offset, string(e.Key), string(e.Value))
 					if copts.showHeader && e.Headers != nil {
-						fmt.Printf("%% header: %v\n", e.Headers)
+						fmt.Fprintf(os.Stderr, "worker[%d]: header: %v\n", worker, e.Headers)
 					}
 
 				}
@@ -123,7 +121,7 @@ func Consumer(worker int, config *kafka.ConfigMap, copts ConsumerOpts, done chan
 				if copts.limit > 0 {
 					messageCount++
 					if messageCount == copts.limit {
-						fmt.Fprintf(os.Stderr, "%% message count = %d\n", messageCount)
+						fmt.Fprintf(os.Stderr, "worker[%d]: message count = %d\n", worker, messageCount)
 						close(done)
 					}
 				}
@@ -135,11 +133,6 @@ func Consumer(worker int, config *kafka.ConfigMap, copts ConsumerOpts, done chan
 						close(done)
 					}
 				}
-
-				//if e.Code() == kafka.ErrAllBrokersDown {
-				//	fmt.Fprintf(os.Stderr, "%% exiting\n")
-				//	return
-				//}
 			case kafka.AssignedPartitions:
 				err := c.Assign(e.Partitions)
 				if err != nil {
@@ -157,15 +150,14 @@ func Consumer(worker int, config *kafka.ConfigMap, copts ConsumerOpts, done chan
 					}
 				}
 			case kafka.PartitionEOF:
-				fmt.Println("partition EOF")
+				fmt.Fprintf(os.Stderr, "worker[%d]: partition EOF\n", worker)
 			case kafka.OffsetsCommitted:
 				if copts.showCommits {
-					fmt.Printf("offset commit: %v\n", e)
+					fmt.Fprintf(os.Stderr, "worker[%d]: offset commit: %v\n", worker, e)
 				}
 			default:
-				if copts.showUnhandled {
-					fmt.Printf("unhandled: %T => %v\n", e, e)
-				}
+				// show anything we aren't aware of
+				fmt.Printf("worker[%d]: unhandled: %T => %v\n", worker, e, e)
 			}
 		}
 	}
