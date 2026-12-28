@@ -1,5 +1,7 @@
-module github.com/rpcox/kafka-tools/cmd/consumer/kc1
+module github.com/rpcox/kafka-tools/cmd/consumer
 
-go 1.26.10
+go 1.27.2
 
 require github.com/confluentinc/confluent-kafka-go/v2 v2.16.1
+
+require github.com/rpcox/kafka-tools/pkg/kafkautil v0.2.0 // indirect

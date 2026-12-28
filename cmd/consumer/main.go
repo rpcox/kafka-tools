@@ -6,59 +6,90 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
+	ku "github.com/rpcox/kafka-tools/pkg/kafkautil"
 )
 
-const _tool = "kc1"
+const _tool = "consumer"
 const _version = "v0.1.0"
 
+type ConsumerOpts struct {
+	limit          int
+	showCommits    bool
+	showUnhandled  bool
+	showAssignment bool
+	showHeader     bool
+	topic          string
+	verbose        bool
+}
+
+func Version(b bool) {
+	if b {
+		fmt.Fprintf(os.Stderr, "%s %s\n", _tool, _version)
+		fmt.Fprintf(os.Stderr, " + %s\n", ku.GetVersion())
+		os.Exit(0)
+	}
+}
+
 func main() {
-	_broker := flag.String("b", "", "Identify a specific broker / bootstrap server")
-	_config := flag.String("p", "", "Identify the location of the Kafka consumer properties file")
-	_topic := flag.String("t", "", "Identify the Kafka topic")
-	_group_id := flag.String("g", "", "Identify an optional consumer group.id")
-	_verbose := flag.Bool("verbose", false, "Write message key and value to console")
+	var copts ConsumerOpts
+	_broker := flag.String("b", "", "Override bootstrap-servers property")
+	_group_id := flag.String("g", "", "Override group.id property")
+	_config := flag.String("kcp", "", "The location of the Kafka consumer properties config file")
+	_consumer_count := flag.Int("consumer-count", 1, "Number of consumers to lanunch")
 	_version := flag.Bool("version", false, "Display version and exit")
-	_show_commits := flag.Bool("show-commits", false, "Display commits")
-	_show_unhandled := flag.Bool("show-unhandled", false, "Display unhandled events")
-	_show_assignment := flag.Bool("show-assignment", false, "Display partition assignment")
-	_limit := flag.Int("limit", 10, "Stop at particular message limit")
+	flag.IntVar(&copts.limit, "limit", 10, "Stop at particular message limit")
+	flag.BoolVar(&copts.showCommits, "show-commits", false, "Display commits")
+	flag.BoolVar(&copts.showUnhandled, "show-unhandled", false, "Display unhandled events")
+	flag.BoolVar(&copts.showAssignment, "show-assignment", false, "Display partition assignment")
+	flag.BoolVar(&copts.showHeader, "show-header", false, "Display message headers if present")
+	flag.StringVar(&copts.topic, "topic", "", "Identify the Kafka topic")
+	flag.BoolVar(&copts.verbose, "verbose", false, "Write message key (if present) and value to console")
 	flag.Parse()
 
 	Version(*_version)
 
-	config := ReadConfig(*_config)
-	if *_broker != "" {
-		config["bootstrap.servers"] = *_broker
+	config := ku.ReadConfig(*_config)
+	ku.PropertyOverride("bootstrap-servers", *_broker, config)
+	ku.PropertyOverride("group.id", *_group_id, config)
+
+	if copts.showAssignment {
+		config.SetKey("go.application.rebalance.enable", true)
 	}
 
-	if *_group_id != "" {
-		config["group.id"] = *_broker
-	}
-
-	if *_show_assignment {
-		config["go.application.rebalance.enable expects type bool"] = true
-	}
-
-	c, err := kafka.NewConsumer(&config)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s\n", err)
-		os.Exit(ExitErrNewConsumerFail)
-	}
-	defer c.Close()
-
-	done := make(chan interface{})
+	done := make(chan struct{})
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go SigHandler(sigChan, done)
 
-	topics := []string{*_topic}
+	var wg sync.WaitGroup
+	for i := range *_consumer_count {
+		wg.Add(1)
+		go Consumer(i, &config, copts, done, &wg)
+	}
+
+	wg.Wait()
+}
+
+func Consumer(worker int, config *kafka.ConfigMap, copts ConsumerOpts, done chan struct{}, wg *sync.WaitGroup) {
+	defer wg.Done()
+	c, err := kafka.NewConsumer(config)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s\n", err)
+		fmt.Fprintf(os.Stderr, "worker[%d] fail to start\n", worker)
+		os.Exit(ku.ExitErrNewConsumerFail)
+	}
+	defer c.Close()
+	fmt.Fprintf(os.Stderr, "worker[%d] started\n", worker)
+
+	topics := []string{copts.topic}
 	err = c.SubscribeTopics(topics, nil)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "topic subscribe: %s\n", err)
-		os.Exit(ExitErrTopicSubscribeFail)
+		fmt.Fprintf(os.Stderr, "worker[%d] topic subscribe: %s\n", worker, err)
+		os.Exit(ku.ExitErrTopicSubscribeFail)
 	}
 
 	messageCount := 0
@@ -66,7 +97,7 @@ func main() {
 	for {
 		select {
 		case <-done:
-			fmt.Fprintf(os.Stderr, "done: exiting poll loop\n")
+			fmt.Fprintf(os.Stderr, "worker[%d] exiting poll loop\n", worker)
 			return
 		default:
 			ev := c.Poll(100)
@@ -76,42 +107,49 @@ func main() {
 
 			switch e := ev.(type) {
 			case *kafka.Message:
-				if !*_verbose {
-					fmt.Fprintf(os.Stderr, "%% %v partition=%d offset=%d\n",
-						e.TopicPartition, e.TopicPartition.Partition, e.TopicPartition.Offset)
+				if !copts.verbose {
+					fmt.Fprintf(os.Stderr, "worker[%d]: %v partition=%d offset=%d\n",
+						worker, e.TopicPartition, e.TopicPartition.Partition, e.TopicPartition.Offset)
 
 				} else {
-					fmt.Fprintf(os.Stderr, "%% %v partition=%d offset=%d\n  k=%s v=%s\n",
-						e.TopicPartition, e.TopicPartition.Partition, e.TopicPartition.Offset, string(e.Key), string(e.Value))
-					if e.Headers != nil {
+					fmt.Fprintf(os.Stderr, "worker[%d]: %v partition=%d offset=%d\n  k=%s v=%s\n",
+						worker, e.TopicPartition, e.TopicPartition.Partition, e.TopicPartition.Offset, string(e.Key), string(e.Value))
+					if copts.showHeader && e.Headers != nil {
 						fmt.Printf("%% header: %v\n", e.Headers)
 					}
 
 				}
 
-				if *_limit > 0 {
+				if copts.limit > 0 {
 					messageCount++
-					if messageCount == *_limit {
+					if messageCount == copts.limit {
 						fmt.Fprintf(os.Stderr, "%% message count = %d\n", messageCount)
 						close(done)
 					}
 				}
 			case kafka.Error:
-				fmt.Fprintf(os.Stderr, "%% error: %v: %v\n", e.Code(), e)
-				if e.Code() == kafka.ErrAllBrokersDown {
-					fmt.Fprintf(os.Stderr, "%% exiting\n")
-					return
+				if kErr, ok := err.(kafka.Error); ok {
+					fmt.Fprintf(os.Stderr, "%%error %d %s\n", kErr.Code(), kErr.Code().String()) // show code and static description
+					if kErr.IsFatal() {
+						fmt.Fprintf(os.Stderr, "%%fatal: %s\n", kErr.String()) // show error string a that might have some context
+						close(done)
+					}
 				}
+
+				//if e.Code() == kafka.ErrAllBrokersDown {
+				//	fmt.Fprintf(os.Stderr, "%% exiting\n")
+				//	return
+				//}
 			case kafka.AssignedPartitions:
 				err := c.Assign(e.Partitions)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "%% error: %s\n", err)
-					os.Exit(ExitErrPartitionAssign)
+					os.Exit(ku.ExitErrPartitionAssign)
 				} else {
 					partitions, err := c.Assignment()
 					if err != nil {
 						fmt.Fprintf(os.Stderr, "error: partitions not assigned: %s\n", err)
-						os.Exit(ExitErrPartitionAssignment)
+						os.Exit(ku.ExitErrPartitionAssignment)
 					}
 
 					for _, tp := range partitions {
@@ -121,11 +159,11 @@ func main() {
 			case kafka.PartitionEOF:
 				fmt.Println("partition EOF")
 			case kafka.OffsetsCommitted:
-				if *_show_commits {
+				if copts.showCommits {
 					fmt.Printf("offset commit: %v\n", e)
 				}
 			default:
-				if *_show_unhandled {
+				if copts.showUnhandled {
 					fmt.Printf("unhandled: %T => %v\n", e, e)
 				}
 			}
