@@ -14,7 +14,7 @@ import (
 )
 
 const _tool = "consumer"
-const _version = "v0.2.1"
+const _version = "v0.2.2"
 
 type ConsumerOpts struct {
 	limit          int
