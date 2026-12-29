@@ -61,7 +61,6 @@ func main() {
 	done := make(chan struct{})
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	//go SigHandler(sigChan, done)
 	go func() {
 		for {
 			signal := <-sigChan
@@ -146,12 +145,12 @@ func Consumer(worker int, config *kafka.ConfigMap, copts ConsumerOpts, done chan
 			case kafka.AssignedPartitions:
 				err := c.Assign(e.Partitions)
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "%% error: %s\n", err)
+					fmt.Fprintf(os.Stderr, "%%error: worker[%d]: %s\n", worker, err)
 					os.Exit(ku.ExitErrPartitionAssign)
 				} else {
 					partitions, err := c.Assignment()
 					if err != nil {
-						fmt.Fprintf(os.Stderr, "error: partitions not assigned: %s\n", err)
+						fmt.Fprintf(os.Stderr, "%%error: worker[%d]: partitions not assigned: %s\n", worker, err)
 						os.Exit(ku.ExitErrPartitionAssignment)
 					}
 
