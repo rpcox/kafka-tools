@@ -14,7 +14,7 @@ import (
 )
 
 const _tool = "consumer"
-const _version = "v0.2.0"
+const _version = "v0.2.1"
 
 type ConsumerOpts struct {
 	limit          int
@@ -61,7 +61,17 @@ func main() {
 	done := make(chan struct{})
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go SigHandler(sigChan, done)
+	//go SigHandler(sigChan, done)
+	go func() {
+		for {
+			signal := <-sigChan
+			if signal == syscall.SIGINT || signal == syscall.SIGTERM {
+				fmt.Fprintf(os.Stderr, "signal: exiting...\n")
+				close(done)
+				return
+			}
+		}
+	}()
 
 	var wg sync.WaitGroup
 	for i := range *_consumer_count {
