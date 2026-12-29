@@ -1,5 +1,7 @@
 # consumer
 
+A simple consumer implementation w/o offset management.
+
 Load Kafka
 
 ```
